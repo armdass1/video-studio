@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video Studio</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Video Studio</h1>
+    <p id="ai-status" class="muted">Loading…</p>
+  </header>
+  <main>
+    <nav id="tabs" role="tablist" aria-label="Video makers"></nav>
+    <section id="panel" role="tabpanel">
+      <h2 id="feature-name"></h2>
+      <p id="feature-desc" class="muted"></p>
+      <form id="form" novalidate></form>
+      <p id="form-error" class="error" role="alert"></p>
+    </section>
+    <section aria-labelledby="jobs-title">
+      <h2 id="jobs-title">Your videos</h2>
+      <p id="empty" class="muted">Nothing yet. Make something above.</p>
+      <ul id="jobs"></ul>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
