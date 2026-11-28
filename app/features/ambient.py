@@ -741,7 +741,9 @@ def _ai_loop(job, clip, w: int, h: int, volume: float) -> tuple:
           f"[aa]atrim=start={d - x:.3f}:end={d:.3f},asetpts=PTS-STARTPTS[atail];"
           f"[ab]atrim=start=0:end={x:.3f},asetpts=PTS-STARTPTS[ahead];"
           f"[ac]atrim=start={x:.3f}:end={d - x:.3f},asetpts=PTS-STARTPTS[amid];"
-          f"[atail][ahead]acrossfade=d={x:.3f}:c1=tri:c2=tri[ax];"
+          f"[atail]afade=t=out:st=0:d={x:.3f}[aout];"
+          f"[ahead]afade=t=in:st=0:d={x:.3f}[ain];"
+          f"[aout][ain]amix=inputs=2:duration=first:normalize=0[ax];"
           f"[ax][amid]concat=n=2:v=0:a=1[a]")
     loop_av = job.dir / LOOP_FILE
     # Sound is uncompressed here too, for the same reason as the free loop: no AAC gap at each repeat.
