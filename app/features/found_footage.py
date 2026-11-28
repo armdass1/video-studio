@@ -1,16 +1,19 @@
 """Found footage: a narrated 20-45 second story filmed like a doorbell camera, a security camera or a bodycam.
 
 Local mode always works: a template writer makes the story, espeak-ng (or ElevenLabs if set) narrates it, and a
-procedural camera renderer films it. Optional upgrades: Claude writes the script, and fal.ai films each shot.
+procedural camera renderer films it. Optional upgrades: Claude writes the script (OpenRouter), and paid quality
+levels make one AI video clip per shot through OpenRouter, with the narration spoken inside the clip.
 """
 import hashlib
+import math
 import random
 import re
 import subprocess
+from collections import Counter
 
 import numpy as np
 
-from ..core import aivideo, audio, captions, ffmpeg, llm, safety, tts
+from ..core import ai, audio, captions, ffmpeg, llm, safety, transcribe, tts
 from ._found_footage_scenes import CAMERAS, FPS, H, W, FootageRenderer, cues_for
 
 NAME = "Found footage"
@@ -18,6 +21,7 @@ DESCRIPTION = "A short, eerie story filmed like a doorbell camera, a security ca
 LENGTHS = (20, 30, 45)
 VOICE_SPEED = {"narrator": 150, "woman": 155, "man": 150, "old": 130}  # espeak words per minute
 LEAD, GAP, TAIL = 0.5, 0.4, 0.8  # seconds: silence before the first line, between lines, after the last
+AI_MIN_SHOT = 4  # seconds: the shortest AI clip we ask for
 
 PARAMS = [
     {"name": "idea", "type": "textarea", "label": "Story idea", "required": True,
@@ -29,6 +33,7 @@ PARAMS = [
     {"name": "length", "type": "select", "label": "Length", "default": 30, "options": [
         {"value": 20, "label": "20 seconds"}, {"value": 30, "label": "30 seconds"},
         {"value": 45, "label": "45 seconds"}]},
+    ai.quality_param("footage"),
     {"name": "voice", "type": "select", "label": "Narrator voice", "default": "narrator", "options": [
         {"value": "narrator", "label": "Narrator"}, {"value": "woman", "label": "Woman"},
         {"value": "man", "label": "Man"}, {"value": "old", "label": "Old man"}]},
@@ -277,14 +282,21 @@ def _narration(sentences: list[str], voice: str, folder, length: int) -> dict:
         track = audio.place(track, clips[i], start)
     words = []  # caption timings: each line's time is shared out across its words by word length
     for k, i in enumerate(keep):
-        toks = sentences[i].split()
-        weights = [len(re.sub(r"\W", "", w)) + 1 for w in toks]
-        total, cur, dur = sum(weights), starts[k], ends[k] - starts[k]
-        for w, wt in zip(toks, weights):
-            nxt = cur + dur * wt / total
-            words.append({"word": w, "start": cur, "end": nxt})
-            cur = nxt
+        words += _timed_words(sentences[i], starts[k], ends[k])
     return {"track": audio.normalize(track, 0.8), "keep": keep, "ends": ends, "words": words}
+
+
+def _timed_words(sentence: str, start: float, end: float) -> list[dict]:
+    """Share one line's time from start to end across its words, longer words getting more time."""
+    toks = sentence.split()
+    weights = [len(re.sub(r"\W", "", w)) + 1 for w in toks]
+    total, cur, dur = sum(weights), start, end - start
+    out = []
+    for w, wt in zip(toks, weights):
+        nxt = cur + dur * wt / total
+        out.append({"word": w, "start": cur, "end": nxt})
+        cur = nxt
+    return out
 
 
 def _shots(script: dict, narr: dict, length: int) -> list[dict]:
@@ -335,20 +347,99 @@ def _mix(narr: dict, shots: list[dict], length: int, seed: int) -> np.ndarray:
 
 # ---------------------------------------------------------------- pictures
 
-_CAMERA_LOOK = {"doorbell": "wide fisheye doorbell camera view of a porch at night, grainy night footage",
-                "cctv": "high corner security camera, grey low-light infrared footage of a corridor",
-                "bodycam": "first-person bodycam view, handheld shake, torch beam in dark woods"}
+# ---------------------------------------------------------------- paid AI footage
+
+_AI_LOOK = {  # how each camera should look in the AI clip (our own wording)
+    "doorbell": "a fixed, wide fisheye view from a doorbell camera by a front door, flat washed-out colours, "
+                "soft blurred corners",
+    "cctv": "a fixed security camera high in a corner looking down, grainy picture, a low frame rate with a slight "
+            "stutter, grey infrared colours at night",
+    "bodycam": "a chest-mounted bodycam, handheld with a natural shake, lit only by a torch in the dark",
+}
+_AI_VOICE = {"narrator": "a calm man", "woman": "a calm woman", "man": "a low male voice",
+             "old": "an elderly man"}
 
 
-def _ai_clip(shot: dict, camera: str, folder, index: int):
-    dur = shot["end"] - shot["start"]
-    prompt = (f"Found footage, {_CAMERA_LOOK[camera]}. {shot['picture']} {shot['action']}. "
-              "Low frame rate, compression artifacts, no text, no logos, no gore.")
-    return aivideo.generate(prompt, folder / f"ai_{index:02d}.mp4", seconds=5 if dur <= 5 else 10, aspect="9:16")
+def _cover(sentences: list[str], shots: list[dict]) -> list[dict]:
+    """Give each shot the narration lines it covers: the ones after the previous shot, up to its through_sentence."""
+    prev = -1
+    for sh in shots:
+        sh["lines"] = sentences[prev + 1:sh["through_sentence"] + 1]
+        sh["words"] = sum(len(s.split()) for s in sh["lines"])
+        prev = sh["through_sentence"]
+    return shots
+
+
+def _ai_shots(script: dict, length: int, cap: int) -> list[dict]:
+    """The shots that get an AI clip. Too many for the length (each needs AI_MIN_SHOT seconds): the lightest
+    shot is dropped, its lines going to the shot after it. The last shot always stays."""
+    shots = [dict(sh) for sh in script["shots"]]
+    most = max(1, length // AI_MIN_SHOT)
+    _cover(script["sentences"], shots)
+    while len(shots) > most:
+        del shots[min(range(len(shots) - 1), key=lambda i: shots[i]["words"])]
+        _cover(script["sentences"], shots)
+    return shots
+
+
+def _share_seconds(weights: list[int], total: int, lo: int, hi: int) -> list[int]:
+    """Whole seconds per shot, in proportion to each weight, each between lo and hi, adding up to exactly total.
+    Finds the scale factor by bisection, then gives out the whole seconds by largest remainder."""
+    w = [max(x, 1) for x in weights]
+
+    def shares(scale: float) -> list[float]:
+        return [min(hi, max(lo, scale * x)) for x in w]
+
+    a, b = 0.0, hi / min(w)  # at b every shot is at hi, so the total fits
+    for _ in range(100):
+        mid = (a + b) / 2
+        if sum(shares(mid)) < total:
+            a = mid
+        else:
+            b = mid
+    x = shares(b)
+    base = [math.floor(v) for v in x]
+    spare = total - sum(base)
+    for i in sorted(range(len(x)), key=lambda i: x[i] - base[i], reverse=True)[:spare]:
+        base[i] += 1
+    return base
+
+
+def _ai_prompt(camera: str, shot: dict, voice: str) -> str:
+    lines = " ".join(f'"{s}"' for s in shot["lines"])
+    return (f"Found footage shot on {_AI_LOOK[camera]}. One continuous take at real-life speed. "
+            f"The camera sees: {shot['picture']} What happens: {shot['action']}. "
+            f"Narration by {_AI_VOICE[voice]}: a calm voice-over that says exactly these lines, in order, and "
+            f"nothing else: {lines} "
+            "Under the faint, real sound of the place. No music. Eerie and still, never gory. "
+            "No on-screen text, timestamps, captions, logos or watermarks.")
+
+
+def _norm_word(w: str) -> str:
+    return re.sub(r"[^a-z0-9']", "", w.lower())
+
+
+def _heard_enough(heard: list[dict], sentences: list[str]) -> bool:
+    """True when speech timing found at least 40% of the script's words."""
+    want = Counter(x for s in sentences for x in map(_norm_word, s.split()) if x)
+    got = Counter(x for x in map(_norm_word, (w["word"] for w in heard)) if x)
+    total = sum(want.values())
+    return total > 0 and sum((want & got).values()) >= 0.4 * total
+
+
+def _spread_words(shots: list[dict]) -> list[dict]:
+    """Caption timings without speech timing: each shot's lines share out its span evenly."""
+    words, t = [], 0.0
+    for sh in shots:
+        step = sh["secs"] / len(sh["lines"])
+        for k, line in enumerate(sh["lines"]):
+            words += _timed_words(line, t + k * step, t + (k + 1) * step)
+        t += sh["secs"]
+    return words
 
 
 def _ai_frames(clip, n: int):
-    """Decode an AI clip into 720x1280 frames, looping it if it is shorter than the shot."""
+    """Decode a video into 720x1280 frames at FPS, looping it if it is shorter than n frames."""
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i", str(clip), "-frames:v", str(n),
            "-vf", f"fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=rgb24",
            "-f", "rawvideo", "-"]
@@ -369,6 +460,67 @@ def _ai_frames(clip, n: int):
 
 # ---------------------------------------------------------------- the job
 
+def estimate(params: dict) -> str:
+    """Price of a whole video at the chosen quality, shown under the form."""
+    return ai.estimate_text(ai.plan("footage", str(params.get("quality", "free")), int(params.get("length", 30))))
+
+
+def _ai_film(job, script: dict, p, length: int, voice: str, show_captions: bool, seed: int) -> list[dict]:
+    """Paid quality: one AI clip per shot, each with its narration spoken inside it. The clips are joined, framed
+    with our camera label, REC dot and timestamp, and captioned like the free path."""
+    camera = script["camera"]
+    cap = max(ai.MODELS[p.model]["durations"])
+    shots = _ai_shots(script, length, cap)
+    for sh, secs in zip(shots, _share_seconds([sh["words"] for sh in shots], length, AI_MIN_SHOT, cap)):
+        sh["secs"] = secs
+    count = len(shots)
+    clips, prompts, cost = [], [], 0.0
+    for i, sh in enumerate(shots):
+        prompt = _ai_prompt(camera, sh, voice)
+        prompts.append(f"Shot {i + 1}, {sh['secs']} s\n{prompt}")
+        lo, hi = 0.10 + 0.70 * i / count, 0.10 + 0.70 * (i + 1) / count
+        job.progress(lo, f"Filming shot {i + 1} of {count} with {p.name}")
+        raw, shot_cost = ai.generate(p, prompt, job.dir / f"ai_{i:02d}.mp4", job, clip_seconds=sh["secs"],
+                                     aspect="9:16", progress_span=(lo, hi))
+        cost += shot_cost
+        clips.append(ffmpeg.normalize(raw, job.dir / f"norm_{i:02d}.mp4", W, H, FPS))
+    (job.dir / "prompts.txt").write_text("\n\n".join(prompts), encoding="utf-8")
+
+    job.progress(0.82, "Joining the shots")
+    joined = ffmpeg.concat(clips, job.dir / "joined.mp4")
+    heard = transcribe.words(joined) if show_captions else []
+
+    job.progress(0.86, "Adding our camera label")
+    total = round(length * FPS)  # the frame count trims the joined footage to exactly the length
+    picture = job.dir / "picture.mp4"
+    renderer = FootageRenderer(camera, script["camera_label"], script["timestamp"], seed)
+    with ffmpeg.FrameWriter(picture, W, H, FPS) as writer:
+        for f, arr in enumerate(_ai_frames(joined, total)):
+            writer.write(renderer.overlay(arr, f))
+
+    job.progress(0.92, "Putting sound and picture together")
+    out = job.dir / "found_footage.mp4"
+    if show_captions:
+        av = ffmpeg.mux(picture, joined, job.dir / "av.mp4")
+        words = heard if _heard_enough(heard, script["sentences"]) else _spread_words(shots)
+        ass = captions.word_captions(words, job.dir / "captions.ass", W, H, words_per_line=3,
+                                     color="&H00FFFFFF", highlight="&H0000FFFF", font="DejaVu Sans",
+                                     font_size=52, y_ratio=0.86)
+        ffmpeg.burn_subtitles(av, ass, out)
+    else:
+        ffmpeg.mux(picture, joined, out)
+
+    job.progress(0.96, "Making the thumbnail")
+    thumb = ffmpeg.thumbnail(out, job.dir / "thumbnail.jpg", at=length * 0.45)
+    for pattern in ("ai_*.mp4", "norm_*.mp4", "joined.mp4", "picture.mp4", "av.mp4", "captions.ass"):
+        for junk in job.dir.glob(pattern):
+            junk.unlink(missing_ok=True)
+    return [
+        {"path": str(out), "kind": "video", "label": f"{script['title']} · {p.label} · AI cost ${cost:.2f}"},
+        {"path": str(thumb), "kind": "image", "label": "Thumbnail"},
+    ]
+
+
 def run(job, params: dict) -> list[dict]:
     idea = safety.clean_idea(params.get("idea", ""))
     length = int(params.get("length", 30))
@@ -380,11 +532,16 @@ def run(job, params: dict) -> list[dict]:
     voice = str(params.get("voice", "narrator"))
     if voice not in VOICE_SPEED:
         raise ValueError("Please pick a narrator voice from the list.")
+    # Free unless the user picked a paid level; a paid level without a key stops here with a plain message.
+    p = ai.plan("footage", str(params.get("quality", "free")), length)
+    ai.require(p)
     show_captions = bool(params.get("captions", True))
     seed = _seed(idea)
 
     job.progress(0.03, "Writing the story")
     script = make_script(idea, camera, length)
+    if p is not None:
+        return _ai_film(job, script, p, length, voice, show_captions, seed)
 
     job.progress(0.08, "Recording the narration")
     narr = _narration(script["sentences"], voice, job.dir, length)
@@ -403,13 +560,7 @@ def run(job, params: dict) -> list[dict]:
         for i, shot in enumerate(shots):
             f_end = total if i == len(shots) - 1 else round(shot["end"] * FPS)
             n = max(0, f_end - f)
-            done = 0
-            clip = _ai_clip(shot, cam, job.dir, i) if aivideo.available() else None
-            if clip:  # AI footage for this shot; any frames it could not give fall back to the local camera
-                for arr in _ai_frames(clip, n):
-                    writer.write(renderer.finish(arr, f + done))
-                    done += 1
-            for k in range(done, n):
+            for k in range(n):
                 writer.write(renderer.frame(f + k, i, shot["cues"], shot["start"], shot["end"] - shot["start"]))
             f = f_end
             job.progress(0.18 + 0.66 * (i + 1) / len(shots), f"Filmed shot {i + 1} of {len(shots)}")
@@ -432,8 +583,6 @@ def run(job, params: dict) -> list[dict]:
         (job.dir / junk).unlink(missing_ok=True)
     for line in job.dir.glob("line_*.wav"):
         line.unlink(missing_ok=True)
-    for ai in job.dir.glob("ai_*.mp4"):
-        ai.unlink(missing_ok=True)
     return [
         {"path": str(out), "kind": "video", "label": script["title"]},
         {"path": str(thumb), "kind": "image", "label": "Thumbnail"},

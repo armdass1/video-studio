@@ -3,7 +3,8 @@
 Lyrics come from Claude when a key is set (asked for ORIGINAL words), otherwise from a small local rhyme builder.
 The tune is a major-pentatonic melody (one note per word) over ukulele strums, xylophone, bass and hand claps;
 each word is sung with the offline voice at its melody pitch. The cartoon characters dance on the beat and the
-words appear one by one on screen."""
+words appear one by one on screen. The paid quality levels instead have an AI video maker sing and dance the rhyme
+(one clip per 15 s, joined and trimmed); the words on screen are then matched to what it actually sang."""
 from __future__ import annotations
 
 import random
@@ -11,7 +12,7 @@ import re
 
 import numpy as np
 
-from ..core import audio, captions, ffmpeg, llm, safety, tts
+from ..core import ai, audio, captions, ffmpeg, llm, safety, transcribe, tts
 from . import _cartoon_art as art
 from . import _kids_music as km
 
@@ -26,11 +27,21 @@ PARAMS = [
              "what they do - for example 'a sleepy owl and a bunny under the stars'."},
     {"name": "duration", "type": "select", "label": "Length", "default": 15,
      "options": [{"value": d, "label": f"{d} seconds"} for d in DURATIONS]},
+    ai.quality_param("kids"),
     {"name": "tempo", "type": "select", "label": "Speed", "default": "medium",
+     "help": "Only the Free mode uses this speed. The AI quality levels sing at their own pace.",
      "options": [{"value": "slow", "label": "Slow and gentle"}, {"value": "medium", "label": "Medium"},
                  {"value": "fast", "label": "Fast and bouncy"}]},
     {"name": "lyrics_on_screen", "type": "checkbox", "label": "Show the words on screen", "default": True},
 ]
+
+
+def estimate(params: dict) -> str:
+    try:
+        seconds = int(float(params.get("duration") or 15))
+    except (TypeError, ValueError):
+        seconds = 15
+    return ai.estimate_text(ai.plan("kids", params.get("quality") or "free", seconds))
 
 # ----------------------------------------------------------------------------------------------------- lyrics
 RHYMES = [["day", "play", "way", "hooray", "say", "stay", "away"], ["sun", "fun", "run", "one", "done"],
@@ -312,6 +323,84 @@ def sing(notes: list, seconds: float, workdir, progress=None) -> np.ndarray:
     return audio.normalize(vox + echo, 0.85)
 
 
+# ------------------------------------------------------------------------------------------------------ AI video
+def _ai_lines(lyrics: dict, secs: int, clip_no: int) -> list:
+    """The lines one AI clip sings: about 2 words a second, always including the refrain hook. Each clip starts
+    from a different verse so a longer video does not repeat itself."""
+    k = clip_no % len(lyrics["verses"])
+    shifted = dict(lyrics, verses=lyrics["verses"][k:] + lyrics["verses"][:k])
+    budget, used, chosen = 2 * secs, 0, []
+    for line in song_lines(shifted, max(2, secs // 3)):
+        n = len(_words(line))
+        if used + n > budget:
+            break
+        chosen.append(line)
+        used += n
+    hook = lyrics["refrain"][0]
+    if not chosen:
+        chosen = [hook]
+    if hook not in chosen:
+        chosen[-1] = hook
+    return chosen
+
+
+def _ai_prompt(idea: str, lines: list, part: int, parts: int) -> str:
+    sung = "\n".join(lines)
+    cont = ("" if part == 0 else
+            f" This is part {part + 1} of {parts} and it continues the same scene straight on: the exact same "
+            "characters, look and colours as before.")
+    return (f"Vertical 9:16 bright, sunny 3D animated cartoon for toddlers, soft and cheerful: {idea}. Original "
+            "chunky toy-like characters with big friendly eyes dance on the beat, with lively movement at real-life "
+            "speed. A short, cheerful, ORIGINAL nursery rhyme, sung clearly by a sweet child-like voice, to a simple "
+            "bouncy melody over ukulele, xylophone and hand claps. Sing these exact lyrics, line by line, and no "
+            f"other words:\n{sung}\n{cont} Gentle and toddler-safe; original characters only; no text, subtitles, "
+            "logos or watermarks.")
+
+
+def _ai_run(job, p, idea: str, scene: art.Scene, lyrics: dict, seconds: int, show: bool) -> list:
+    n = len(p.clips)
+    chunks = [_ai_lines(lyrics, c, i) for i, c in enumerate(p.clips)]
+    prompts = [_ai_prompt(idea, chunk, i, n) for i, chunk in enumerate(chunks)]
+    (job.dir / "prompt.txt").write_text(
+        "\n\n".join(f"--- clip {i + 1} ({p.clips[i]} s)\n{t}" for i, t in enumerate(prompts)), encoding="utf-8")
+    parts, cost = [], 0.0
+    for i, (secs, prompt) in enumerate(zip(p.clips, prompts)):
+        lo, hi = 0.1 + 0.7 * i / n, 0.1 + 0.7 * (i + 1) / n
+        raw, c = ai.generate(p, prompt, job.dir / f"ai_{i}.mp4", job, clip_seconds=secs, aspect="9:16",
+                             progress_span=(lo, hi))
+        cost += c
+        parts.append(ffmpeg.normalize(raw, job.dir / f"ai_{i}_720.mp4", 720, 1280, 24))
+    job.progress(0.82, "Putting the dance together...")
+    joined = ffmpeg.concat(parts, job.dir / "ai_joined.mp4") if n > 1 else parts[0]
+    song = job.dir / "rhyme_ai.mp4"
+    ffmpeg.run(["-i", joined, "-t", f"{seconds}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", song])
+    out = job.dir / "nursery_rhyme.mp4"
+    if show:
+        job.progress(0.88, "Matching the words to the singing...")
+        lyric_words = [w for chunk in chunks for line in chunk for w in _words(line)]
+        heard = [w for w in transcribe.words(song) if w["start"] < seconds]
+        if heard and len(heard) >= 0.4 * len(lyric_words):
+            words = heard
+        else:  # the singing was hard to hear: spread the lyric words evenly over the clip
+            slot = (seconds - 1.0) / max(1, len(lyric_words))
+            words = [{"word": w, "start": 0.5 + i * slot, "end": 0.5 + i * slot + slot * 0.9}
+                     for i, w in enumerate(lyric_words)]
+        ass = captions.word_captions(words, job.dir / "lyrics.ass", 720, 1280, words_per_line=3,
+                                     color="&H00FFFFFF", highlight="&H0000E1FF", y_ratio=0.2)
+        job.progress(0.93, "Adding the words on screen...")
+        ffmpeg.burn_subtitles(song, ass, out)
+    else:
+        song.replace(out)
+    thumb = ffmpeg.thumbnail(out, job.dir / "nursery_rhyme.jpg", at=min(seconds * 0.5, seconds - 0.5))
+    short = " ".join(idea.split()[:6])
+    job.progress(1.0, "Your sing-along is ready!")
+    return [{"path": str(out), "kind": "video",
+             "label": f"{NAME}: {short} · {p.label} · AI cost ${cost:.2f}"},
+            {"path": str(thumb), "kind": "image", "label": "Thumbnail"},
+            {"path": str(job.dir / "lyrics.txt"), "kind": "file", "label": "Lyrics"}]
+
+
 # ---------------------------------------------------------------------------------------------------------- run
 def run(job, params: dict) -> list:
     idea = safety.clean_idea(params.get("idea"))
@@ -327,12 +416,18 @@ def run(job, params: dict) -> list:
         raise ValueError("Please pick a speed: slow, medium or fast.")
     show = params.get("lyrics_on_screen", True)
     show = bool(show) and str(show).lower() not in ("false", "0", "off")
+    p = ai.plan("kids", str(params.get("quality") or "free").lower(), seconds)
+    ai.require(p)
     scene = art.parse_idea(idea)
     seed = art._seed(idea)
 
     job.progress(0.03, "Writing an original little rhyme...")
     lyrics = ai_lyrics(idea) if llm.available() else None
     lyrics = lyrics or local_lyrics(idea, scene)
+    if p is not None:
+        (job.dir / "lyrics.txt").write_text(lyrics_text(lyrics), encoding="utf-8")
+        job.progress(0.06, "Asking the AI singers to make your rhyme...")
+        return _ai_run(job, p, idea, scene, lyrics, seconds, show)
     bpm = TEMPO[tempo]
     beat = 60.0 / bpm
     intro_beats = 4 if seconds >= 15 else 2

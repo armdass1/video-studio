@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from ..core import aivideo, audio, ffmpeg, safety
+from ..core import ai, audio, ffmpeg, safety
 
 NAME = "Rain & ambient"
 DESCRIPTION = "Calm, seamless looping scenes (rain, fire, ocean, snow) with their own sound, for sleep and study videos."
@@ -39,25 +39,30 @@ SHORT = {
     "ocean": "Ocean waves",
     "snow": "Gentle snowfall",
 }
-PROMPTS = {
-    "rain-window": "Rain running down a window at night, soft blurred city lights behind the glass, gentle steady rain, "
-                   "fixed camera, one continuous shot, no people, no text, no music",
-    "thunderstorm": "A dark night sky over rooftops with heavy rain falling and occasional soft lightning in the clouds, "
-                    "fixed camera, one continuous shot, no people, no text, no music",
-    "forest-rain": "Rain falling through a misty forest of tall trees, ripples on a puddle, fixed camera, one "
-                   "continuous shot, no people, no text, no music",
-    "fireplace": "A cosy stone fireplace with burning logs, flames flickering and embers glowing, fixed camera, one "
-                 "continuous shot, no people, no text, no music",
-    "ocean": "Gentle ocean waves rolling onto the shore at sunset, fixed camera, one continuous shot, no people, no "
-             "text, no music",
-    "snow": "Soft snow drifting down past lit windows of a quiet village at night, fixed camera, one continuous shot, "
-            "no people, no text, no music",
+AI_CLIP_SECONDS = 8  # the AI makes one clip this long; it is looped to the length the user asked for
+# Our own wording for the AI clip, one scene each. _prompt() adds the camera and sound rules to every one.
+SCENE_TEXT = {
+    "rain-window": "Rain running down the glass of a window at night, soft blurred city lights behind it",
+    "thunderstorm": "A dark night sky over rooftops with steady heavy rain and soft lightning far off in the clouds",
+    "forest-rain": "Rain falling through a misty forest of tall trees, ripples spreading across a puddle",
+    "fireplace": "A cosy stone fireplace with logs burning, flames flickering gently and embers glowing",
+    "ocean": "Gentle sea waves rising and falling on a quiet shore at sunset",
+    "snow": "Soft snow drifting slowly down past the lit windows of a quiet village at night",
+}
+SCENE_SOUND = {
+    "rain-window": "rain on glass",
+    "thunderstorm": "rain and distant thunder",
+    "forest-rain": "rain in the leaves",
+    "fireplace": "crackling fire",
+    "ocean": "waves on the shore",
+    "snow": "soft wind",
 }
 LENGTH_LABEL = {30: "30 seconds", 60: "1 minute", 600: "10 minutes", 1800: "30 minutes", 3600: "1 hour"}
 
 PARAMS = [
     {"name": "scene", "type": "select", "label": "Scene", "default": "rain-window",
      "options": [{"value": k, "label": v} for k, v in SCENES.items()]},
+    ai.quality_param("ambient"),
     {"name": "idea", "type": "text", "label": "Extra details (optional)", "default": "", "required": False,
      "help": "Words that adjust the scene, e.g. warm city lights, blue, daytime, heavy, light."},
     {"name": "length", "type": "select", "label": "Length", "default": 60,
@@ -710,48 +715,65 @@ def _local_loop(job, scene, w, h, mood, rng) -> object:
     return path
 
 
-def _ai_loop(clip, out, w, h):
-    """Turn a short AI clip into a seamless loop: its last second fades into its first second."""
-    d = ffmpeg.duration(clip)
+def _prompt(scene: str, idea: str) -> str:
+    text = (f"{SCENE_TEXT[scene]}. Camera locked on a tripod for the whole clip, one continuous shot, steady gentle "
+            "motion with nothing arriving or leaving the frame, soft natural light, rich calm colour. "
+            f"Sound of the place only: {SCENE_SOUND[scene]}. No people, no music, no speech, no text or logos.")
+    if idea:
+        text += f" Adjust the look and mood: {idea}."
+    return text
+
+
+def _ai_loop(job, clip, w: int, h: int, volume: float) -> tuple:
+    """Turn the AI clip into a seamless loop. It is first resized to the output frame at FPS (sound volume applied),
+    then its last second is crossfaded into its first second, picture and sound together, so the loop point is
+    invisible and has no silent gap. Returns (loop file, loop length in seconds)."""
+    norm = ffmpeg.normalize(clip, job.dir / "ai_clip_norm.mp4", w, h, FPS, volume / 100.0)
+    d = ffmpeg.duration(norm)
     x = min(1.0, d / 3)
-    fc = (f"[0:v]fps={FPS},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,split=3[a][b][c];"
-          f"[a]trim=start={d - x:.3f}:end={d:.3f},setpts=PTS-STARTPTS[tail];"
-          f"[b]trim=start=0:end={x:.3f},setpts=PTS-STARTPTS[head];"
-          f"[c]trim=start={x:.3f}:end={d - x:.3f},setpts=PTS-STARTPTS[mid];"
-          f"[tail][head]xfade=transition=fade:duration={x:.3f}:offset=0[s];"
-          f"[s][mid]concat=n=2:v=1:a=0[v]")
-    ffmpeg.run(["-i", clip, "-filter_complex", fc, "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(FPS), out])
-    return out
+    fc = (f"[0:v]split=3[va][vb][vc];"
+          f"[va]trim=start={d - x:.3f}:end={d:.3f},setpts=PTS-STARTPTS[vtail];"
+          f"[vb]trim=start=0:end={x:.3f},setpts=PTS-STARTPTS[vhead];"
+          f"[vc]trim=start={x:.3f}:end={d - x:.3f},setpts=PTS-STARTPTS[vmid];"
+          f"[vtail][vhead]xfade=transition=fade:duration={x:.3f}:offset=0[vs];"
+          f"[vs][vmid]concat=n=2:v=1:a=0[v];"
+          f"[0:a]asplit=3[aa][ab][ac];"
+          f"[aa]atrim=start={d - x:.3f}:end={d:.3f},asetpts=PTS-STARTPTS[atail];"
+          f"[ab]atrim=start=0:end={x:.3f},asetpts=PTS-STARTPTS[ahead];"
+          f"[ac]atrim=start={x:.3f}:end={d - x:.3f},asetpts=PTS-STARTPTS[amid];"
+          f"[atail][ahead]acrossfade=d={x:.3f}:c1=tri:c2=tri[ax];"
+          f"[ax][amid]concat=n=2:v=0:a=1[a]")
+    loop_av = job.dir / LOOP_FILE
+    # Sound is uncompressed here too, for the same reason as the free loop: no AAC gap at each repeat.
+    ffmpeg.run(["-i", norm, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", loop_av])
+    return loop_av, ffmpeg.duration(loop_av)
 
 
 def _make_loop(job, scene, w, h, mood, volume):
-    """Build the seamless loop (picture and sound together). Returns (loop file, loop length in seconds)."""
+    """Build the free seamless loop (picture and sound together). Returns (loop file, loop length in seconds)."""
     rng = np.random.default_rng(zlib.crc32(scene.encode()) + 1)
-    silent, secs = None, LOOP
-    if aivideo.available():
-        job.progress(0.03, "Asking the AI video maker for a base loop")
-        clip = aivideo.generate(PROMPTS[scene], job.dir / "ai_base.mp4", seconds=5,
-                                aspect="9:16" if h > w else "16:9")
-        if clip is not None:
-            try:
-                silent = _ai_loop(clip, job.dir / "loop_silent_ai.mp4", w, h)
-                secs = ffmpeg.duration(silent)
-            except Exception:
-                silent = None
-    if silent is None:
-        job.progress(0.04, "Painting the scene")
-        silent = _local_loop(job, scene, w, h, mood, rng)
-        secs = LOOP
+    job.progress(0.04, "Painting the scene")
+    silent = _local_loop(job, scene, w, h, mood, rng)
     job.progress(0.6, "Making the sound")
     wav = audio.write_wav(job.dir / "loop_audio.wav",
-                          _master(_scene_sound(scene, secs, np.random.default_rng(rng.integers(1 << 31)), mood),
+                          _master(_scene_sound(scene, LOOP, np.random.default_rng(rng.integers(1 << 31)), mood),
                                   volume))
     job.progress(0.7, "Joining the picture and the sound")
     loop_av = job.dir / LOOP_FILE
     ffmpeg.run(["-i", silent, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s16le",
                 "-shortest", loop_av])
-    return loop_av, secs
+    return loop_av, LOOP
+
+
+def estimate(params: dict) -> str:
+    """The AI cost is for ONE clip, whatever the length: the clip is looped to the length asked for."""
+    p = ai.plan("ambient", str(params.get("quality") or "free"), AI_CLIP_SECONDS)
+    try:
+        length = int(float(params.get("length", 60)))
+    except (TypeError, ValueError):
+        length = 60
+    return f"{ai.estimate_text(p)} · looped to {LENGTH_LABEL.get(length, 'the length you chose')}"
 
 
 def run(job, params: dict) -> list[dict]:
@@ -776,10 +798,25 @@ def run(job, params: dict) -> list[dict]:
     idea = str(params.get("idea") or "").strip()
     idea = safety.clean_idea(idea) if len(idea) >= 3 else ""
 
+    quality = str(params.get("quality") or "free")
+    p = ai.plan("ambient", quality, AI_CLIP_SECONDS)  # None for Free
+    ai.require(p)
+
     w, h = (720, 1280) if orientation == "vertical" else (1280, 720)
     mood = _mood(idea)
     job.progress(0.01, "Starting")
-    loop_av, secs = _make_loop(job, scene, w, h, mood, volume)
+    if p is None:
+        loop_av, secs = _make_loop(job, scene, w, h, mood, volume)
+        label = f"{SHORT[scene]} · {LENGTH_LABEL[length]}"
+    else:
+        prompt = _prompt(scene, idea)
+        (job.dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+        job.progress(0.03, f"Asking {p.name} for one {AI_CLIP_SECONDS}-second clip")
+        clip, cost = ai.generate(p, prompt, job.dir / "ai_clip.mp4", job, clip_seconds=p.clips[0],
+                                 aspect="9:16" if orientation == "vertical" else "16:9", progress_span=(0.05, 0.6))
+        job.progress(0.6, "Making the clip loop seamlessly")
+        loop_av, secs = _ai_loop(job, clip, w, h, volume)
+        label = f"{SHORT[scene]} · {LENGTH_LABEL[length]} · {p.label} · AI cost ${cost:.2f}"
 
     total = float(length)
     job.progress(0.8, f"Assembling {LENGTH_LABEL[length]} of video from the loop")
@@ -790,6 +827,6 @@ def run(job, params: dict) -> list[dict]:
     job.progress(0.95, "Making the thumbnail")
     thumb = ffmpeg.thumbnail(out, job.dir / "thumbnail.jpg", at=min(5.0, total / 2))
     return [
-        {"path": str(out), "kind": "video", "label": f"{SHORT[scene]} · {LENGTH_LABEL[length]}"},
+        {"path": str(out), "kind": "video", "label": label},
         {"path": str(thumb), "kind": "image", "label": "Thumbnail"},
     ]

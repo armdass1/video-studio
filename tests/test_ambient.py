@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from app.core import aivideo, ffmpeg
+from app import config
+from app.core import ffmpeg
 from app.features import ambient
 from conftest import assert_video
 
@@ -60,15 +61,42 @@ def test_loop_joins_up_invisibly(job):
     assert seam <= 2.5 * step + 1.0
 
 
-def test_ai_base_path_still_loops(job, monkeypatch, tmp_path):
-    """With an AI clip (here a stand-in made locally), the clip is turned into a seamless loop and muxed."""
-    clip = tmp_path / "stand_in.mp4"
-    ffmpeg.run(["-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=24:duration=5", "-an", "-c:v", "libx264",
-                "-pix_fmt", "yuv420p", clip])
-    monkeypatch.setattr(aivideo, "available", lambda: True)
-    monkeypatch.setattr(aivideo, "generate", lambda prompt, out, seconds=5, aspect="9:16", timeout=900: clip)
-    outs = ambient.run(job, _params(scene="ocean", length=30))
-    assert_video(outs[0]["path"], 29, 30.5, size=(720, 1280), audio=True)
+def test_ai_makes_one_clip_and_loops_it(job, fake_ai):
+    outs = ambient.run(job, _params(quality="good", scene="rain-window", length=60))
+    assert_video(outs[0]["path"], 59, 60.5, size=(720, 1280), audio=True)
+    assert len(fake_ai) == 1
+    prompt = fake_ai[0]["prompt"].lower()
+    assert "rain" in prompt and "no people" in prompt
+    assert (job.dir / "prompt.txt").read_text(encoding="utf-8") == fake_ai[0]["prompt"]
+    assert fake_ai[0]["aspect"] == "9:16"
+    assert "AI cost $" in outs[0]["label"]
+    assert Path(outs[1]["path"]).exists()
+
+
+def test_ai_horizontal_asks_for_widescreen(job, fake_ai):
+    outs = ambient.run(job, _params(quality="good", scene="ocean", orientation="horizontal"))
+    assert_video(outs[0]["path"], 29, 30.5, size=(1280, 720), audio=True)
+    assert fake_ai[-1]["aspect"] == "16:9"
+
+
+def test_ai_one_hour_is_fast(job, fake_ai):
+    start = time.time()
+    outs = ambient.run(job, _params(quality="good", scene="snow", length=3600))
+    elapsed = time.time() - start
+    assert_video(outs[0]["path"], 3599, 3600.5, size=(720, 1280), audio=True)
+    assert elapsed < 120, f"1 hour AI video took {elapsed:.0f}s"
+
+
+def test_ai_needs_an_openrouter_key(job, monkeypatch):
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
+    with pytest.raises(ValueError, match="OpenRouter"):
+        ambient.run(job, _params(quality="draft"))
+
+
+def test_estimate_text():
+    paid = ambient.estimate({"quality": "good", "length": 60})
+    assert "$" in paid and "looped" in paid
+    assert "Free" in ambient.estimate({"quality": "free", "length": 60})
 
 
 def test_bad_input_is_a_friendly_error(job):

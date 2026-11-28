@@ -63,3 +63,40 @@ def test_setting_prefers_named_place_over_activity_word():
     assert parse_idea("a toddler and a blue hippo swing on jungle vines").setting == "jungle"
     assert parse_idea("kids on the swings at the park").setting == "park"
     assert parse_idea("a bear in the snowy forest").setting == "snow"
+
+
+IDEA = "A curious toddler and a big friendly blue hippo dance in the jungle"
+
+
+def test_cartoon_ai_video_one_clip(job, fake_ai):
+    outs = cartoon.run(job, {"idea": IDEA, "duration": 8, "quality": "good", "music": True})
+    video = Path(next(o["path"] for o in outs if o["kind"] == "video"))
+    assert_video(video, 7.4, 8.5, size=(720, 1280), audio=True)
+    label = next(o["label"] for o in outs if o["kind"] == "video")
+    assert "AI cost $" in label
+    assert len(fake_ai) == 1
+    assert IDEA in fake_ai[0]["prompt"] and "no text" in fake_ai[0]["prompt"]
+    assert "No music" not in fake_ai[0]["prompt"]
+    assert (job.dir / "prompt.txt").exists()
+
+
+def test_cartoon_ai_video_two_clips_for_30_seconds(job, fake_ai):
+    outs = cartoon.run(job, {"idea": IDEA, "duration": 30, "quality": "good", "music": False})
+    video = Path(next(o["path"] for o in outs if o["kind"] == "video"))
+    assert_video(video, 29.4, 30.5, size=(720, 1280), audio=True)
+    assert len(fake_ai) == 2
+    assert "continues the same scene" in fake_ai[1]["prompt"]
+    assert "No music" in fake_ai[0]["prompt"]
+
+
+def test_cartoon_paid_quality_needs_openrouter_key(job, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
+    with pytest.raises(ValueError, match="OpenRouter"):
+        cartoon.run(job, {"idea": IDEA, "duration": 8, "quality": "draft", "music": True})
+
+
+def test_cartoon_estimate_text():
+    assert "$" in cartoon.estimate({"quality": "good", "duration": 10})
+    assert "$" in cartoon.estimate({"quality": "best", "duration": 30})
+    assert "Free" in cartoon.estimate({"quality": "free", "duration": 10})

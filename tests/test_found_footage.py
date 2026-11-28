@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from app.core import ffmpeg
+from app import config
+from app.core import ffmpeg, llm
 from app.features import found_footage as ff
 from conftest import assert_video
 
@@ -61,3 +62,41 @@ def test_captions_off_and_old_voice(job):
     out = ff.run(job, {"idea": "a neighbour keeps watering a dead garden", "camera": "cctv", "length": 20,
                        "voice": "old", "captions": False})
     assert_video(out[0]["path"], 17, 23, size=(720, 1280), audio=True)
+
+
+def test_estimate_text():
+    assert "Free" in ff.estimate({"quality": "free", "length": 30})
+    assert "$" in ff.estimate({"quality": "draft", "length": 20})
+    assert "$" in ff.estimate({"quality": "best", "length": 45})
+
+
+def test_paid_quality_without_key_says_so(job, monkeypatch):
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
+    with pytest.raises(ValueError, match="OpenRouter"):
+        ff.run(job, {"idea": IDEA, "camera": "doorbell", "length": 20, "quality": "good"})
+
+
+def test_shot_seconds_are_whole_and_fit_the_length():
+    assert sum(ff._share_seconds([12, 3, 3, 8], 20, 4, 15)) == 20
+    assert ff._share_seconds([1, 100], 20, 4, 15) == [5, 15]  # the light shot is lifted to its minimum
+    secs = ff._share_seconds([7, 1, 1, 1, 9, 4], 45, 4, 15)
+    assert sum(secs) == 45 and min(secs) >= 4 and max(secs) <= 15
+
+
+@pytest.mark.parametrize("captions", [True, False])
+def test_ai_found_footage(job, fake_ai, monkeypatch, captions):
+    monkeypatch.setattr(llm, "available", lambda: False)  # the local story, so the sentences are known here
+    out = ff.run(job, {"idea": IDEA, "camera": "doorbell", "length": 20, "quality": "draft", "voice": "narrator",
+                       "captions": captions})
+    video = Path(out[0]["path"])
+    assert_video(video, 18.5, 21.5, size=(720, 1280), audio=True)
+    assert Path(out[1]["path"]).exists()
+    assert "AI cost $" in out[0]["label"]
+    # one AI call per shot, the clips covering the whole length
+    assert 2 <= len(fake_ai) <= 5
+    assert sum(c["seconds"] for c in fake_ai) == 20
+    sentences = ff.make_script(IDEA, "doorbell", 20)["sentences"]
+    for call in fake_ai:
+        assert "fisheye" in call["prompt"]
+        assert any(s in call["prompt"] for s in sentences)
+    assert (job.dir / "prompts.txt").exists()

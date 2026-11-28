@@ -242,6 +242,10 @@ class FootageRenderer:
         """Add the camera look and the overlay to a picture."""
         return self._overlay(self._look(arr, f), f)
 
+    def overlay(self, arr: np.ndarray, f: int) -> np.ndarray:
+        """Add only the camera label, REC dot and timestamp (used on AI footage, which has its own look)."""
+        return self._overlay(np.array(arr, dtype=np.uint8), f)
+
     def _picture(self, cues: dict, p: float, t: float, tick: int) -> np.ndarray:
         cam, S = self.camera, self.S
         rng = np.random.default_rng([self.seed, tick, 1])
