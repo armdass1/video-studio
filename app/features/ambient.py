@@ -855,8 +855,9 @@ def run(job, params: dict) -> list[dict]:
     job.progress(0.8, f"Assembling {LENGTH_LABEL[length]} of video from the loop")
     out = job.dir / "ambient.mp4"
     # Picture is copied as it is; the sound is encoded to AAC once here, so it has no padding at each repeat.
+    # The "fast" AAC coder is about twice as quick over an hour, with no audible difference for rain/fire/waves.
     ffmpeg.run(["-stream_loop", str(math.ceil(total / secs)), "-i", loop_av, "-t", str(total),
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out])
+                "-c:v", "copy", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k", "-movflags", "+faststart", out])
     job.progress(0.95, "Making the thumbnail")
     thumb = ffmpeg.thumbnail(out, job.dir / "thumbnail.jpg", at=min(5.0, total / 2))
     return [
