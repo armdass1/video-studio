@@ -97,5 +97,9 @@ def _run(job_id: str, params: dict, runner) -> None:
         rel = [{**o, "path": str(Path(o["path"]).relative_to(config.DATA_DIR))} for o in outputs]
         update(job_id, status="done", progress=1.0, message="Finished", outputs=rel)
     except Exception as exc:  # report any failure to the user instead of crashing the worker
-        update(job_id, status="failed", error=f"{type(exc).__name__}: {exc}", message="Failed")
         (job.dir / "error.log").write_text(traceback.format_exc())
+        # ValueError messages are written for people; anything else is a bug, so point to the log.
+        error = str(exc) if isinstance(exc, ValueError) else (
+            f"Something went wrong while making this video ({type(exc).__name__}). "
+            f"Details are in data/jobs/{job_id}/error.log")
+        update(job_id, status="failed", error=error, message="Failed")

@@ -41,12 +41,13 @@ def has_audio(path: str | Path) -> bool:
 class FrameWriter:
     """Pipe raw RGB frames (numpy HxWx3 uint8 or PIL images) into an H.264 video file."""
 
-    def __init__(self, path: str | Path, width: int, height: int, fps: int = 30):
+    def __init__(self, path: str | Path, width: int, height: int, fps: int = 30, crf: int = 22):
+        """crf: H.264 quality, 18 (big, best) .. 30 (small); 22 is a good default."""
         self.path, self.size = Path(path), (width, height)
         self.proc = subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
              "-s", f"{width}x{height}", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
-             "-crf", "22", "-pix_fmt", "yuv420p", str(self.path)],
+             "-crf", str(crf), "-pix_fmt", "yuv420p", str(self.path)],
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def write(self, frame) -> None:

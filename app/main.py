@@ -2,6 +2,7 @@
 import re
 import shutil
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile
@@ -11,15 +12,18 @@ from pydantic import BaseModel
 
 from . import config, features, jobs
 
-app = FastAPI(title="Video Studio")
 FEATURES = features.load()
 UPLOAD_EXT = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mp3", ".wav", ".m4a"}
 MAX_UPLOAD = 4 * 1024 ** 3
 
 
-@app.on_event("startup")
-def _startup() -> None:
+@asynccontextmanager
+async def lifespan(_app):
     jobs.init_db()
+    yield
+
+
+app = FastAPI(title="Video Studio", lifespan=lifespan)
 
 
 @app.get("/api/features")
