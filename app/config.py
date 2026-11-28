@@ -26,6 +26,9 @@ for _d in (DATA_DIR, JOBS_DIR, UPLOADS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 # Optional AI providers. Each feature falls back to free local mode when a key is missing.
+# OpenRouter (recommended): one key for AI video (Seedance, Veo, Wan) and for script writing (Claude).
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+OPENROUTER_TEXT_MODEL = os.environ.get("OPENROUTER_TEXT_MODEL", "anthropic/claude-sonnet-5.5")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 FAL_KEY = os.environ.get("FAL_KEY", "")
@@ -39,4 +42,5 @@ FONT_PATH = os.environ.get("FONT_PATH", "/usr/share/fonts/truetype/dejavu/DejaVu
 
 
 def ai_status() -> dict:
-    return {"llm": bool(ANTHROPIC_API_KEY), "video": bool(FAL_KEY), "voice": bool(ELEVENLABS_API_KEY)}
+    return {"llm": bool(OPENROUTER_API_KEY or ANTHROPIC_API_KEY), "video": bool(OPENROUTER_API_KEY or FAL_KEY),
+            "voice": bool(ELEVENLABS_API_KEY)}

@@ -100,3 +100,20 @@ def burn_subtitles(video: Path, ass_file: Path, out: Path) -> Path:
     run(["-i", video, "-vf", f"ass='{esc}'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
          "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out])
     return out
+
+
+def normalize(src: Path, out: Path, width: int = 720, height: int = 1280, fps: int = 24,
+              volume: float = 1.0) -> Path:
+    """Re-encode any clip (e.g. from an AI model) to exactly width x height at fps, H.264 + AAC 44.1 kHz stereo.
+    The picture is scaled to cover the frame and centre-cropped; a silent track is added if the clip has no audio.
+    Clips made this way can be joined with concat()."""
+    vf = (f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
+          f"fps={fps},setsar=1,format=yuv420p")
+    if has_audio(src):
+        run(["-i", src, "-vf", vf, "-af", f"volume={volume},aresample=44100", "-ac", "2", "-c:v", "libx264",
+             "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out])
+    else:
+        run(["-i", src, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-vf", vf, "-map", "0:v", "-map", "1:a",
+             "-shortest", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-movflags",
+             "+faststart", out])
+    return out

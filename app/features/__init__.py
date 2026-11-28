@@ -10,6 +10,7 @@ Each feature is a module in this package exposing:
         job.dir: Path for all files; job.progress(fraction 0..1, message) reports progress.
         returns outputs: [{"path": absolute path (str or Path) inside job.dir, "kind": "video"|"image"|"file",
                            "label": str}] - raise ValueError with a friendly message for bad input.
+    estimate(params) -> str   (optional) one-line price estimate shown under the form, e.g. via core.ai.estimate_text
 """
 import importlib
 

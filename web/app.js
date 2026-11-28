@@ -49,6 +49,29 @@ function select(f) {
   $("form-error").textContent = "";
   const form = $("form");
   form.replaceChildren(...f.params.map(field), el("button", { class: "primary", type: "submit", text: "Make it" }));
+  $("estimate").textContent = "";
+  updateEstimate();
+}
+
+let estTimer = null;
+function formValues() {
+  const params = {};
+  for (const p of current.params) {
+    const input = $(`f-${p.name}`);
+    if (!input || p.type === "file") continue;
+    params[p.name] = p.type === "checkbox" ? input.checked : input.value;
+  }
+  return params;
+}
+function updateEstimate() {
+  clearTimeout(estTimer);
+  estTimer = setTimeout(async () => {
+    try {
+      const r = await api("/api/estimate", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feature: current.id, params: formValues() }) });
+      $("estimate").textContent = r.text ? `Estimated cost: ${r.text}` : "";
+    } catch { $("estimate").textContent = ""; }
+  }, 250);
 }
 
 async function submit(ev) {
@@ -107,11 +130,13 @@ async function refresh() {
   features = data.features;
   const on = Object.entries(data.ai).filter(([, v]) => v).map(([k]) => k);
   $("ai-status").textContent = on.length ? `AI services on: ${on.join(", ")}. Others use free local mode.`
-    : "Free local mode (no AI keys set). Add keys in .env for AI-generated video, voice and scripts.";
+    : "Free mode only (no AI key set). Add OPENROUTER_API_KEY to .env for AI video and scripts.";
   $("tabs").replaceChildren(...features.map((f) => el("button", { type: "button", role: "tab", "data-id": f.id, text: f.name,
     onclick: null })));
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => select(features.find((f) => f.id === b.dataset.id))));
   $("form").addEventListener("submit", submit);
+  $("form").addEventListener("input", updateEstimate);
+  $("form").addEventListener("change", updateEstimate);
   if (features.length) select(features[0]);
   refresh();
 })();

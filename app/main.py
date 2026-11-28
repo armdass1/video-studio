@@ -87,6 +87,20 @@ def create_job(body: JobIn):
     return jobs.get(job_id)
 
 
+@app.post("/api/estimate")
+def estimate(body: JobIn):
+    """Price estimate shown before making a video. Features may define estimate(params) -> str."""
+    mod = FEATURES.get(body.feature)
+    if not mod or not hasattr(mod, "estimate"):
+        return {"text": ""}
+    try:
+        params = _validate([p for p in mod.PARAMS if p["type"] != "file"],
+                           {**body.params, **{p["name"]: None for p in mod.PARAMS if p["type"] == "file"}})
+        return {"text": mod.estimate(params)}
+    except (HTTPException, ValueError):
+        return {"text": ""}
+
+
 @app.get("/api/jobs")
 def all_jobs():
     return jobs.list_jobs()

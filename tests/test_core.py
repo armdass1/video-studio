@@ -22,3 +22,14 @@ def test_core_pipeline(tmp_path):
                                  tmp_path / "c.ass", w, h)
     out = ffmpeg.burn_subtitles(tmp_path / "av.mp4", ass, tmp_path / "final.mp4")
     assert_video(out, 1.9, 2.1, size=(w, h))
+
+
+def test_normalize_and_transcribe(tmp_path):
+    from app.core import transcribe
+    src = tmp_path / "odd.mp4"
+    ffmpeg.run(["-f", "lavfi", "-i", "testsrc2=s=600x900:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", src])
+    out = ffmpeg.normalize(src, tmp_path / "n.mp4")
+    assert_video(out, 1.9, 2.1, size=(720, 1280))  # silent input gains a silent audio track
+    speech = tts.speak("The quick brown fox jumps over the lazy dog", tmp_path / "s.wav")
+    found = [w["word"].strip(".,").lower() for w in transcribe.words(speech)]
+    assert "fox" in found and "dog" in found
