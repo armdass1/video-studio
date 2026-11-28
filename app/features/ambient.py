@@ -7,6 +7,7 @@ the first invisibly, and the sound wraps round the same way. The final file repe
 """
 import math
 import re
+import subprocess
 import zlib
 from dataclasses import dataclass
 
@@ -728,30 +729,58 @@ def _ai_loop(job, clip, w: int, h: int, volume: float) -> tuple:
     """Turn the AI clip into a seamless loop. It is first resized to the output frame at FPS (sound volume applied),
     then its last second is crossfaded into its first second, picture and sound together, so the loop point is
     invisible and has no silent gap. Returns (loop file, loop length in seconds)."""
+    # The crossfade is done here in numpy (frames and samples) rather than with an ffmpeg filter graph: filter
+    # behaviour differs between ffmpeg versions (an xfade/amix graph failed on ffmpeg 7.1 with real AI clips).
     norm = ffmpeg.normalize(clip, job.dir / "ai_clip_norm.mp4", w, h, FPS, volume / 100.0)
-    d = ffmpeg.duration(norm)
-    x = min(1.0, d / 3)
-    fc = (f"[0:v]split=3[va][vb][vc];"
-          f"[va]trim=start={d - x:.3f}:end={d:.3f},setpts=PTS-STARTPTS[vtail];"
-          f"[vb]trim=start=0:end={x:.3f},setpts=PTS-STARTPTS[vhead];"
-          f"[vc]trim=start={x:.3f}:end={d - x:.3f},setpts=PTS-STARTPTS[vmid];"
-          f"[vtail][vhead]xfade=transition=fade:duration={x:.3f}:offset=0[vs];"
-          f"[vs][vmid]concat=n=2:v=1:a=0[v];"
-          f"[0:a]asplit=3[aa][ab][ac];"
-          f"[aa]atrim=start={d - x:.3f}:end={d:.3f},asetpts=PTS-STARTPTS[atail];"
-          f"[ab]atrim=start=0:end={x:.3f},asetpts=PTS-STARTPTS[ahead];"
-          f"[ac]atrim=start={x:.3f}:end={d - x:.3f},asetpts=PTS-STARTPTS[amid];"
-          f"[atail]afade=t=out:st=0:d={x:.3f}[aout];"
-          f"[ahead]afade=t=in:st=0:d={x:.3f}[ain];"
-          f"[aout][ain]amix=inputs=2:duration=first:normalize=0[ax];"
-          f"[ax][amid]concat=n=2:v=0:a=1[a]")
+    frame_bytes = w * h * 3
+
+    def read_frames(seek: float | None = None):
+        args = ["ffmpeg", "-v", "error"] + (["-ss", f"{seek:.3f}"] if seek is not None else []) + [
+            "-i", str(norm), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            while chunk := proc.stdout.read(frame_bytes):
+                if len(chunk) < frame_bytes:
+                    break
+                yield np.frombuffer(chunk, np.uint8).reshape(h, w, 3)
+        finally:
+            proc.stdout.close()
+            proc.wait()
+
+    total = sum(1 for _ in read_frames())
+    n = max(1, min(FPS, total // 3))  # crossfade length in frames (1 s, or a third of a short clip)
+    if total < 3 * n or total < 6:
+        raise ValueError("The AI clip came back too short to loop. Please try again.")
+    keep = total - n  # loop length in frames
+    tail = list(read_frames(seek=keep / FPS))[:n]
+    if len(tail) < n:  # seeking can land a frame late; fall back to a full read
+        tail = list(read_frames())[keep:keep + n]
+    silent = job.dir / "ai_loop_video.mp4"
+    with ffmpeg.FrameWriter(silent, w, h, FPS, crf=27) as fw:
+        for i, frame in enumerate(read_frames()):
+            if i >= keep:
+                break
+            if i < n:  # the clip's end fades into its start, so the repeat point is invisible
+                a = (i + 0.5) / n
+                frame = (frame.astype(np.float32) * a + tail[i].astype(np.float32) * (1 - a)).astype(np.uint8)
+            fw.write(frame)
+    secs = keep / FPS
+
+    sound = audio.read_wav(norm)
+    sr, xs = audio.SR, int(n / FPS * audio.SR)
+    need = int(round(secs * sr))
+    if len(sound) < need + xs:
+        sound = np.concatenate([sound, np.zeros(need + xs - len(sound), np.float32)])
+    ramp = np.linspace(0, 1, xs, dtype=np.float32)
+    looped = sound[:need].copy()
+    looped[:xs] = sound[:xs] * ramp + sound[need:need + xs] * (1 - ramp)  # same crossfade for the sound
+    wav = audio.write_wav(job.dir / "ai_loop_audio.wav", looped)
+
     loop_av = job.dir / LOOP_FILE
-    # Sound is uncompressed here too, for the same reason as the free loop: no AAC gap at each repeat.
-    ffmpeg.run(["-i", norm, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264",
-                "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-t", f"{d - x:.3f}", "-c:a", "pcm_s16le",
-                loop_av])
-    # Cut to the exact audio length, so picture and sound repeat together (whole video frames otherwise drift).
-    return loop_av, d - x
+    # Same joining step as the free loop: sound kept uncompressed so there is no AAC gap at each repeat.
+    ffmpeg.run(["-i", silent, "-i", wav, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s16le",
+                "-shortest", loop_av])
+    return loop_av, secs
 
 
 def _make_loop(job, scene, w, h, mood, volume):

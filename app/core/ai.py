@@ -196,4 +196,6 @@ def generate(p: Plan, prompt: str, out: Path, job=None, clip_seconds: int | None
         cost = float(cost)
     except (TypeError, ValueError):
         cost = clip_cost(p.model, p.resolution, secs, p.audio)
+    if job is not None and hasattr(job, "keep"):  # paid for: offer it for download even if a later step fails
+        job.keep(out, f"Raw AI clip · {p.name} · ${cost:.2f}")
     return out, cost

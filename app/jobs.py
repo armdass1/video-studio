@@ -74,6 +74,11 @@ class Job:
     def __init__(self, job_id: str):
         self.id = job_id
         self.dir = job_dir(job_id)
+        # Files worth keeping even if the job fails later, e.g. AI clips that were already paid for.
+        self.partial: list[dict] = []
+
+    def keep(self, path, label: str, kind: str = "video") -> None:
+        self.partial.append({"path": str(path), "kind": kind, "label": label})
 
     def progress(self, fraction: float, message: str = "") -> None:
         update(self.id, progress=max(0.0, min(1.0, fraction)), message=message)
@@ -98,8 +103,15 @@ def _run(job_id: str, params: dict, runner) -> None:
         update(job_id, status="done", progress=1.0, message="Finished", outputs=rel)
     except Exception as exc:  # report any failure to the user instead of crashing the worker
         (job.dir / "error.log").write_text(traceback.format_exc())
-        # ValueError messages are written for people; anything else is a bug, so point to the log.
-        error = str(exc) if isinstance(exc, ValueError) else (
-            f"Something went wrong while making this video ({type(exc).__name__}). "
-            f"Details are in data/jobs/{job_id}/error.log")
-        update(job_id, status="failed", error=error, message="Failed")
+        # ValueError messages are written for people; anything else is a bug: show a short reason and the log path.
+        if isinstance(exc, ValueError):
+            error = str(exc)
+        else:
+            reason = " ".join(str(exc).split())[-300:]
+            error = (f"Something went wrong while making this video ({type(exc).__name__}: {reason}). "
+                     f"Full details: data/jobs/{job_id}/error.log")
+        kept = [p for p in job.partial if Path(p["path"]).exists()]
+        if kept:
+            error += " Any AI clips already paid for are kept below."
+        rel = [{**o, "path": str(Path(o["path"]).relative_to(config.DATA_DIR))} for o in kept]
+        update(job_id, status="failed", error=error, message="Failed", outputs=rel)
