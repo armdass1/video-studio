@@ -12,8 +12,8 @@ A video maker that runs on your own computer, in your web browser. It has five t
 
 It is **free to use as it is**: everything works with no accounts or paid services. The pictures are drawn by
 the app itself and the voice is a free offline voice (it sounds a little robotic).
-If you later add keys for paid AI services (see "Optional AI upgrades"), the same buttons produce
-AI-generated video, natural voices and smarter scripts.
+Add an **OpenRouter** key (see "AI quality") and the same buttons make real AI video with natural sound, using the same
+models Kixy uses, paid per video.
 
 > Only clip videos you own or have permission to use. You are responsible for what you post.
 
@@ -78,19 +78,33 @@ Typical times on a normal laptop: a 10-second cartoon about 15 seconds, a 30-sec
 
 ---
 
-## Optional AI upgrades
+## AI quality (recommended): OpenRouter
 
-Copy `.env.example` to a new file named `.env` and fill in only the keys you want. Then restart the app.
-The top of the page shows which AI services are switched on. Anything without a key keeps using free mode.
+Free mode draws everything itself, so it looks like simple 2D animation. For Kixy-level video, the app uses the same
+AI video models Kixy uses (ByteDance Seedance, Google Veo, Alibaba Wan) through **OpenRouter**, paid per video from your
+OpenRouter credits. The same key also lets Claude write the stories and lyrics and pick the best moments in long videos.
 
-| Key in `.env` | Service | What it improves |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | Claude (https://console.anthropic.com) | Picks the best moments in long videos, writes the found-footage stories and the nursery rhyme lyrics. |
-| `FAL_KEY` | fal.ai (https://fal.ai) | Real AI-generated video (Kling, Seedance and other models) for cartoons, rhymes, found footage and ambient scenes. Choose the model with `FAL_VIDEO_MODEL`. |
-| `ELEVENLABS_API_KEY` | ElevenLabs (https://elevenlabs.io) | Natural, human-sounding narration. |
+1. Go to https://openrouter.ai/keys → **Create key**. Tip: set a **credit limit** (for example $10) on the key.
+2. In the project folder, copy `.env.example` to a new file named `.env` (Windows: copy and rename it in File Explorer;
+   make sure it is not called `.env.txt`).
+3. Open `.env` in Notepad and put your key after `OPENROUTER_API_KEY=` (no spaces, no quotes). Save.
+4. Restart the app (`Ctrl+C`, then `docker compose up`). The top of the page now says AI services are on.
 
-These services charge per use. Check their prices first. Keep `.env` private: never share it or upload it to GitHub
-(it is already excluded by `.gitignore`).
+Every AI tool then has a **Quality** choice, and the estimated price appears under the form before you press **Make it**:
+
+| Quality | Kids cartoon / nursery rhyme | Found footage | Rain & ambient (whole video, any length) |
+|---|---|---|---|
+| Free | drawn by the app, $0 | drawn by the app, $0 | drawn by the app, $0 |
+| AI · Draft | Seedance 2.0 Mini 480p, ≈ $0.27 per 8 s | Wan 3.0 480p, ≈ $1.50 per 30 s | Seedance 2.0 Mini, ≈ $0.27 |
+| AI · Good | Seedance 2.0 Fast 720p, ≈ $0.97 per 8 s | Seedance 2.0 Fast 720p, ≈ $3.60 per 30 s | Veo 3.1 Lite 720p, ≈ $0.40 |
+| AI · Best | Seedance 2.5 720p, ≈ $1.85 per 8 s | Seedance 2.5 720p, ≈ $6.90 per 30 s | Seedance 2.0 720p, ≈ $1.20 |
+
+Prices are estimates from OpenRouter's price list (November 2026); the real cost of each video is shown in its label.
+Ambient videos make one AI clip and loop it seamlessly, so a 1-hour video costs the same as a short one.
+Turning long videos into Shorts never uses video credits (it runs on your computer); with a key, Claude picks the moments
+for a cent or two.
+
+Keep `.env` private: never share it or upload it to GitHub (it is already excluded by `.gitignore`).
 
 ---
 
