@@ -31,8 +31,6 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_TEXT_MODEL = os.environ.get("OPENROUTER_TEXT_MODEL", "anthropic/claude-sonnet-5.5")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
-FAL_KEY = os.environ.get("FAL_KEY", "")
-FAL_VIDEO_MODEL = os.environ.get("FAL_VIDEO_MODEL", "fal-ai/kling-video/v2.1/standard/text-to-video")
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 
@@ -42,5 +40,5 @@ FONT_PATH = os.environ.get("FONT_PATH", "/usr/share/fonts/truetype/dejavu/DejaVu
 
 
 def ai_status() -> dict:
-    return {"llm": bool(OPENROUTER_API_KEY or ANTHROPIC_API_KEY), "video": bool(OPENROUTER_API_KEY or FAL_KEY),
+    return {"llm": bool(OPENROUTER_API_KEY or ANTHROPIC_API_KEY), "video": bool(OPENROUTER_API_KEY),
             "voice": bool(ELEVENLABS_API_KEY)}

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("DATA_DIR", str(ROOT / "data-test"))
 # Tests always exercise free local mode, whatever keys are in .env.
-for k in ("ANTHROPIC_API_KEY", "FAL_KEY", "ELEVENLABS_API_KEY"):
+for k in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "ELEVENLABS_API_KEY"):
     os.environ[k] = ""
 
 

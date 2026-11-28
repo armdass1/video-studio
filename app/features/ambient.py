@@ -748,8 +748,10 @@ def _ai_loop(job, clip, w: int, h: int, volume: float) -> tuple:
     loop_av = job.dir / LOOP_FILE
     # Sound is uncompressed here too, for the same reason as the free loop: no AAC gap at each repeat.
     ffmpeg.run(["-i", norm, "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264",
-                "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", loop_av])
-    return loop_av, ffmpeg.duration(loop_av)
+                "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-t", f"{d - x:.3f}", "-c:a", "pcm_s16le",
+                loop_av])
+    # Cut to the exact audio length, so picture and sound repeat together (whole video frames otherwise drift).
+    return loop_av, d - x
 
 
 def _make_loop(job, scene, w, h, mood, volume):

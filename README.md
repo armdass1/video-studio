@@ -126,6 +126,6 @@ Keep `.env` private: never share it or upload it to GitHub (it is already exclud
 
 - The free voice is robotic, and the singing in nursery rhymes is rough. An ElevenLabs key fixes narration.
 - Cartoon characters come from a fixed cast (duck, hippo, bear, bunny, cat, dog, elephant, frog, pig, owl, toddler)
-  and 11 settings; ideas outside them use the closest match. AI video (`FAL_KEY`) has no such limit.
+  and 11 settings; ideas outside them use the closest match. AI quality (OpenRouter) has no such limit.
 - Found-footage figures are simple silhouettes.
 - A 1-hour heavy-rain video is about 650 MB.
